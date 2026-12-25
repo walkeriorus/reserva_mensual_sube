@@ -1,17 +1,24 @@
 {
   "meta": {
-    "origen": "GitHub RAW",
-    "ultima_actualizacion": "2026-12-25",
-    "vigencia": "AMBA - Referencia"
+    "origen": "Manual / Local",
+    "ultima_actualizacion": "2026-12-25 13:00"
   },
   "parametros": {
-    "monto_diario_fijo": 8000,
-    "porcentaje_reserva": 10
+    "dias_por_semana": 6,
+    "modo_alcance": "cobro",
+    "dias_manuales": 12,
+    "dia_cobro": 5,
+    "incluir_hoy": true,
+    "incluir_dia_cobro": false,
+    "modo": "fijo",
+    "monto_diario_fijo": 8000.0,
+    "porcentaje_reserva": 10.0,
+    "saldo_actual": 0.0
   },
   "tarifas": {
-    "colectivo": 743,
-    "tren": 450,
-    "subte": 1966,
+    "colectivo": 743.0,
+    "tren": 450.0,
+    "subte": 1966.0,
     "viajes_colectivo_dia": 2,
     "viajes_tren_dia": 2,
     "viajes_subte_dia": 2
