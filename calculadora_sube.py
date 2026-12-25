@@ -9,7 +9,7 @@ from urllib.error import URLError
 from urllib.request import Request, urlopen
 
 # Reemplazá esta URL por tu propio Gist / archivo RAW en GitHub cuando quieras sincronizar en línea
-TARIFAS_URL = ""
+TARIFAS_URL = "https://raw.githubusercontent.com/walkeriorus/reserva_mensual_sube/refs/heads/main/Datos/tarifas.json"
 
 CACHE_FILE = Path(__file__).with_name("tarifas_cache.json")
 
