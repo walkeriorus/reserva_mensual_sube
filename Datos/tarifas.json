@@ -9,9 +9,9 @@
     "porcentaje_reserva": 10
   },
   "tarifas": {
-    "colectivo": 500,
-    "tren": 300,
-    "subte": 800,
+    "colectivo": 743,
+    "tren": 450,
+    "subte": 1966,
     "viajes_colectivo_dia": 2,
     "viajes_tren_dia": 2,
     "viajes_subte_dia": 2
