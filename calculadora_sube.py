@@ -2,14 +2,14 @@ import calendar
 import json
 import threading
 import tkinter as tk
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from tkinter import messagebox, ttk
 from urllib.error import URLError
 from urllib.request import Request, urlopen
 
 # Reemplazá esta URL por tu propio Gist / archivo RAW en GitHub cuando quieras sincronizar en línea
-TARIFAS_URL = "https://raw.githubusercontent.com/walkeriorus/reserva_mensual_sube/refs/heads/main/Datos/tarifas.json"
+TARIFAS_URL = ""
 
 CACHE_FILE = Path(__file__).with_name("tarifas_cache.json")
 
@@ -20,6 +20,9 @@ DEFAULT_DATA = {
     },
     "parametros": {
         "dias_por_semana": 6,
+        "modo_alcance": "completo",  # "completo", "restantes" o "manual"
+        "dias_manuales": 12,
+        "incluir_hoy": True,
         "modo": "fijo",  # "fijo" o "tramos"
         "monto_diario_fijo": 8000.0,
         "porcentaje_reserva": 10.0,
@@ -53,12 +56,41 @@ def contar_dias_laborales_mes(anio: int, mes: int, dias_por_semana: int = 6) -> 
     return total
 
 
+def contar_dias_restantes_mes(
+    anio: int,
+    mes: int,
+    dias_por_semana: int = 6,
+    incluir_hoy: bool = True,
+    hoy: date | None = None,
+) -> int:
+    """Cuenta días restantes del mes elegido según dias_por_semana y si se incluye hoy."""
+    hoy = hoy or date.today()
+    limite = max(1, min(7, dias_por_semana))
+
+    if (anio, mes) < (hoy.year, hoy.month):
+        return 0
+    if (anio, mes) > (hoy.year, hoy.month):
+        return contar_dias_laborales_mes(anio, mes, limite)
+
+    inicio = hoy if incluir_hoy else (hoy + timedelta(days=1))
+    ultimo_dia = calendar.monthrange(anio, mes)[1]
+    if inicio.month != mes or inicio.year != anio or inicio.day > ultimo_dia:
+        return 0
+
+    total = 0
+    actual = inicio
+    while actual.month == mes and actual.year == anio:
+        if actual.weekday() < limite:
+            total += 1
+        actual += timedelta(days=1)
+    return total
+
+
 def cargar_cache() -> dict:
     if CACHE_FILE.exists():
         try:
             with CACHE_FILE.open("r", encoding="utf-8") as f:
                 data = json.load(f)
-            # Combinar con defaults por si falta alguna clave
             merged = json.loads(json.dumps(DEFAULT_DATA))
             for seccion in ("meta", "parametros", "tarifas"):
                 if isinstance(data.get(seccion), dict):
@@ -85,6 +117,7 @@ class CalculadoraSubeApp(tk.Tk):
         self._construir_variables()
         self._construir_menu()
         self._construir_ui()
+        self._actualizar_estado_alcance()
         self._actualizar_estado_modo()
         self.recalcular()
 
@@ -96,8 +129,15 @@ class CalculadoraSubeApp(tk.Tk):
         self.var_mes = tk.StringVar(value=MESES_ES[hoy.month - 1])
         self.var_anio = tk.StringVar(value=str(hoy.year))
         self.var_dias_sem = tk.StringVar(value=str(p["dias_por_semana"]))
-        self.var_modo = tk.StringVar(value=p["modo"])
 
+        modo_alcance = p.get("modo_alcance", "completo")
+        if modo_alcance not in ("completo", "restantes", "manual"):
+            modo_alcance = "completo"
+        self.var_modo_alcance = tk.StringVar(value=modo_alcance)
+        self.var_dias_manuales = tk.StringVar(value=str(p.get("dias_manuales", 12)))
+        self.var_incluir_hoy = tk.BooleanVar(value=bool(p.get("incluir_hoy", True)))
+
+        self.var_modo = tk.StringVar(value=p["modo"])
         self.var_monto_fijo = tk.StringVar(value=f'{p["monto_diario_fijo"]:.0f}')
         self.var_reserva_pct = tk.StringVar(value=f'{p["porcentaje_reserva"]:.0f}')
         self.var_saldo_actual = tk.StringVar(value=f'{p["saldo_actual"]:.0f}')
@@ -114,6 +154,7 @@ class CalculadoraSubeApp(tk.Tk):
         )
 
         # Variables de salida
+        self.var_label_dias = tk.StringVar(value="Días a viajar en el mes:")
         self.var_res_dias = tk.StringVar(value="-")
         self.var_res_diario = tk.StringVar(value="-")
         self.var_res_base = tk.StringVar(value="-")
@@ -121,10 +162,10 @@ class CalculadoraSubeApp(tk.Tk):
         self.var_res_total = tk.StringVar(value="-")
         self.var_res_cargar = tk.StringVar(value="-")
 
-        # Recálculo automático ante cambios
         for v in (
-            self.var_mes, self.var_anio, self.var_dias_sem, self.var_modo,
-            self.var_monto_fijo, self.var_reserva_pct, self.var_saldo_actual,
+            self.var_mes, self.var_anio, self.var_dias_sem,
+            self.var_modo_alcance, self.var_dias_manuales, self.var_incluir_hoy,
+            self.var_modo, self.var_monto_fijo, self.var_reserva_pct, self.var_saldo_actual,
             self.var_col, self.var_tren, self.var_subte,
             self.var_col_viajes, self.var_tren_viajes, self.var_subte_viajes,
         ):
@@ -169,7 +210,36 @@ class CalculadoraSubeApp(tk.Tk):
         ttk.Label(lf_mes, text="Días/semana:").grid(row=0, column=4, sticky="w", padx=(0, 6))
         ttk.Spinbox(lf_mes, from_=1, to=7, textvariable=self.var_dias_sem, width=4).grid(row=0, column=5)
 
-        # Modo de cálculo
+        # Alcance del cálculo (completo, restantes, manual)
+        frame_alcance = ttk.Frame(lf_mes)
+        frame_alcance.grid(row=1, column=0, columnspan=6, sticky="ew", pady=(8, 0))
+
+        ttk.Radiobutton(
+            frame_alcance, text="Mes completo", variable=self.var_modo_alcance,
+            value="completo", command=self._actualizar_estado_alcance
+        ).grid(row=0, column=0, sticky="w", padx=(0, 10))
+
+        ttk.Radiobutton(
+            frame_alcance, text="Días restantes", variable=self.var_modo_alcance,
+            value="restantes", command=self._actualizar_estado_alcance
+        ).grid(row=0, column=1, sticky="w", padx=(0, 10))
+
+        ttk.Radiobutton(
+            frame_alcance, text="Días manuales", variable=self.var_modo_alcance,
+            value="manual", command=self._actualizar_estado_alcance
+        ).grid(row=0, column=2, sticky="w", padx=(0, 6))
+
+        self.spin_manual = ttk.Spinbox(
+            frame_alcance, from_=0, to=90, textvariable=self.var_dias_manuales, width=5
+        )
+        self.spin_manual.grid(row=0, column=3, padx=(0, 14))
+
+        self.chk_viajas_hoy = ttk.Checkbutton(
+            frame_alcance, text="Viajas hoy?", variable=self.var_incluir_hoy
+        )
+        self.chk_viajas_hoy.grid(row=0, column=4, sticky="w")
+
+        # Modo de cálculo diario
         lf_modo = ttk.LabelFrame(self, text="Cálculo diario", padding=10)
         lf_modo.grid(row=2, column=0, sticky="ew", pady=(0, 8))
 
@@ -223,21 +293,28 @@ class CalculadoraSubeApp(tk.Tk):
         lf_res.grid(row=4, column=0, sticky="ew", pady=(0, 6))
         lf_res.columnconfigure(1, weight=1)
 
+        ttk.Label(lf_res, textvariable=self.var_label_dias, font=("Segoe UI", 10)).grid(row=0, column=0, sticky="w", pady=2)
+        ttk.Label(lf_res, textvariable=self.var_res_dias, font=("Segoe UI", 10)).grid(row=0, column=1, sticky="e", pady=2)
+
         etiquetas = [
-            ("Días a viajar en el mes:", self.var_res_dias, False),
             ("Gasto diario estimado:", self.var_res_diario, False),
             ("Presupuesto base:", self.var_res_base, False),
             ("Reserva / colchón:", self.var_res_colchon, False),
             ("Total a apartar:", self.var_res_total, True),
             ("A cargar (descontando saldo):", self.var_res_cargar, True),
         ]
-        for idx, (texto, var, destacado) in enumerate(etiquetas):
+        for idx, (texto, var, destacado) in enumerate(etiquetas, start=1):
             fuente = ("Segoe UI", 11, "bold") if destacado else ("Segoe UI", 10)
             ttk.Label(lf_res, text=texto, font=fuente).grid(row=idx, column=0, sticky="w", pady=2)
             ttk.Label(lf_res, textvariable=var, font=fuente).grid(row=idx, column=1, sticky="e", pady=2)
 
-        # Botón guardar local
         ttk.Button(self, text="Guardar valores actuales", command=self.guardar_manual).grid(row=5, column=0, sticky="e")
+
+    def _actualizar_estado_alcance(self) -> None:
+        alcance = self.var_modo_alcance.get()
+        self.spin_manual.configure(state="normal" if alcance == "manual" else "disabled")
+        self.chk_viajas_hoy.configure(state="disabled" if alcance == "completo" else "normal")
+        self.recalcular()
 
     def _actualizar_estado_modo(self) -> None:
         es_fijo = self.var_modo.get() == "fijo"
@@ -267,7 +344,19 @@ class CalculadoraSubeApp(tk.Tk):
         anio = self._a_int(self.var_anio.get()) or datetime.now().year
         dias_sem = max(1, min(7, self._a_int(self.var_dias_sem.get()) or 6))
 
-        dias_mes = contar_dias_laborales_mes(anio, mes, dias_sem)
+        alcance = self.var_modo_alcance.get()
+        incluir_hoy = bool(self.var_incluir_hoy.get())
+
+        if alcance == "restantes":
+            dias_calc = contar_dias_restantes_mes(anio, mes, dias_sem, incluir_hoy=incluir_hoy)
+            self.var_label_dias.set("Días a viajar (restantes):")
+        elif alcance == "manual":
+            base_manual = self._a_int(self.var_dias_manuales.get())
+            dias_calc = base_manual if incluir_hoy else max(0, base_manual - 1)
+            self.var_label_dias.set("Días a viajar (manuales):")
+        else:
+            dias_calc = contar_dias_laborales_mes(anio, mes, dias_sem)
+            self.var_label_dias.set("Días a viajar (mes completo):")
 
         if self.var_modo.get() == "fijo":
             diario = self._a_float(self.var_monto_fijo.get())
@@ -281,12 +370,12 @@ class CalculadoraSubeApp(tk.Tk):
         pct_reserva = self._a_float(self.var_reserva_pct.get())
         saldo = self._a_float(self.var_saldo_actual.get())
 
-        base = dias_mes * diario
+        base = dias_calc * diario
         colchon = base * (pct_reserva / 100.0)
         total = base + colchon
         a_cargar = max(0.0, total - saldo)
 
-        self.var_res_dias.set(f"{dias_mes} días")
+        self.var_res_dias.set(f"{dias_calc} días")
         self.var_res_diario.set(f"${diario:,.0f}".replace(",", "."))
         self.var_res_base.set(f"${base:,.0f}".replace(",", "."))
         self.var_res_colchon.set(f"${colchon:,.0f}".replace(",", "."))
@@ -296,6 +385,9 @@ class CalculadoraSubeApp(tk.Tk):
     def guardar_manual(self) -> None:
         self.data["parametros"] = {
             "dias_por_semana": max(1, min(7, self._a_int(self.var_dias_sem.get()) or 6)),
+            "modo_alcance": self.var_modo_alcance.get(),
+            "dias_manuales": self._a_int(self.var_dias_manuales.get()),
+            "incluir_hoy": bool(self.var_incluir_hoy.get()),
             "modo": self.var_modo.get(),
             "monto_diario_fijo": self._a_float(self.var_monto_fijo.get()),
             "porcentaje_reserva": self._a_float(self.var_reserva_pct.get()),
@@ -370,7 +462,7 @@ class CalculadoraSubeApp(tk.Tk):
     def mostrar_ayuda(self) -> None:
         ventana = tk.Toplevel(self)
         ventana.title("Ayuda - Cómo usar la aplicación")
-        ventana.geometry("500x410")
+        ventana.geometry("510x430")
         ventana.resizable(False, False)
         ventana.transient(self)
         ventana.grab_set()
@@ -380,29 +472,27 @@ class CalculadoraSubeApp(tk.Tk):
 
         ttk.Label(marco, text="Instrucciones de uso", font=("Segoe UI", 12, "bold")).pack(anchor="w", pady=(0, 8))
 
-        texto = tk.Text(marco, wrap="word", height=16, font=("Segoe UI", 9), relief="solid", borderwidth=1, padx=8, pady=8)
+        texto = tk.Text(marco, wrap="word", height=17, font=("Segoe UI", 9), relief="solid", borderwidth=1, padx=8, pady=8)
         texto.pack(fill="both", expand=True)
 
         instrucciones = (
-            "1. PERÍODO Y ASISTENCIA\n"
-            "   • Elegí el Mes y el Año que querés presupuestar.\n"
-            "   • Indicá cuántos días por semana viajás (por defecto: 6, de lunes a sábado).\n"
-            "   • La app calcula automáticamente los días del mes sin descontar feriados.\n\n"
+            "1. PERÍODO Y ALCANCE DE DÍAS\n"
+            "   • Elegí Mes, Año y Días/semana (6 por defecto, sin descontar feriados).\n"
+            "   • Mes completo: calcula todos los días laborales del mes.\n"
+            "   • Días restantes: cuenta desde hoy (o mañana) hasta fin de mes.\n"
+            "   • Días manuales: toma el número que cargues en el campo numérico.\n"
+            "   • Viajas hoy?: marca si querés incluir el día de hoy en Días restantes\n"
+            "     o descontar 1 día en Días manuales.\n\n"
             "2. MODO DE CÁLCULO DIARIO\n"
-            "   • Monto diario fijo: Usalo si siempre cargás un valor fijo (ej. $8.000 por día).\n"
-            "   • Por tramos: Cargá el valor de boleto de Colectivo, Tren y Subte junto con\n"
-            "     la cantidad de viajes diarios de cada uno.\n\n"
+            "   • Monto diario fijo: carga diaria única (ej. $8.000).\n"
+            "   • Por tramos: tarifa y viajes diarios de Colectivo, Tren y Subte.\n\n"
             "3. RESERVA Y SALDO SUBE\n"
-            "   • Colchón / reserva (%): Porcentaje extra opcional para cubrir aumentos o extras.\n"
-            "   • Saldo actual SUBE ($): Se descuenta del total para mostrarte exactamente\n"
-            "     cuánto te falta cargar este mes.\n\n"
-            "4. GUARDADO Y TARIFAS EN LÍNEA\n"
-            "   • Hacé clic en 'Guardar valores actuales' (o Archivo → Guardar) para que la\n"
-            "     app recuerde tus datos en 'tarifas_cache.json'.\n"
-            "   • 'Actualizar tarifas' descarga tarifas desde la URL JSON configurada en el\n"
-            "     código (TARIFAS_URL). Si no hay conexión, mantiene los datos locales.\n\n"
-            "5. CAPTURA DE PANTALLA\n"
-            "   • El recuadro 'Resumen mensual' muestra todos los totales listos para capturar."
+            "   • Colchón / reserva (%): margen extra opcional.\n"
+            "   • Saldo actual SUBE ($): se descuenta del total a cargar.\n\n"
+            "4. GUARDADO, TARIFAS Y CAPTURA\n"
+            "   • Guardá con 'Guardar valores actuales' (tarifas_cache.json).\n"
+            "   • 'Actualizar tarifas' consulta TARIFAS_URL; si falla, usa la caché.\n"
+            "   • El 'Resumen mensual' queda listo para captura de pantalla."
         )
         texto.insert("1.0", instrucciones)
         texto.configure(state="disabled")
