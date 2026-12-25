@@ -1,0 +1,19 @@
+{
+  "meta": {
+    "origen": "GitHub RAW",
+    "ultima_actualizacion": "2026-12-25",
+    "vigencia": "AMBA - Referencia"
+  },
+  "parametros": {
+    "monto_diario_fijo": 8000,
+    "porcentaje_reserva": 10
+  },
+  "tarifas": {
+    "colectivo": 500,
+    "tren": 300,
+    "subte": 800,
+    "viajes_colectivo_dia": 2,
+    "viajes_tren_dia": 2,
+    "viajes_subte_dia": 2
+  }
+}
